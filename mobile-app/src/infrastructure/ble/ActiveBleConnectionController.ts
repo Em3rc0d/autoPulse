@@ -59,6 +59,56 @@ class ActiveBleConnectionController {
   }
 
   /**
+   * An IDLE bookkeeping lease is reusable only while the native BLE link is
+   * still physically connected. A stale handle is cleared fail-closed instead
+   * of being handed to Check as if it were alive.
+   */
+  async getReusableIdleConnection(): Promise<ActiveConnection | null> {
+    const connection = this.activeConnection;
+    if (!connection || this.owner !== 'IDLE' || this.teardownInFlight) return null;
+    const generation = this.leaseGeneration;
+
+    try {
+      const connected = await connection.device.isConnected();
+      if (
+        connected &&
+        !this.teardownInFlight &&
+        this.owner === 'IDLE' &&
+        this.activeConnection === connection &&
+        this.leaseGeneration === generation
+      ) {
+        return connection;
+      }
+    } catch (error) {
+      console.warn('[ActiveBleConnectionController] Retained connection health check failed', error);
+    }
+
+    // Only clear the handle we actually checked. A newer lease must never be
+    // erased by a late health-check result from the previous connection.
+    if (
+      !this.teardownInFlight &&
+      this.owner === 'IDLE' &&
+      this.activeConnection === connection &&
+      this.leaseGeneration === generation
+    ) {
+      this.activeConnection = null;
+      this.leaseGeneration++;
+      this.notify();
+    }
+    return null;
+  }
+
+  /**
+   * A deliberate fresh scan is a transport handoff boundary. It may tear down
+   * only an IDLE connection; active LIVE/CHECK owners remain authoritative.
+   */
+  async prepareForFreshConnection(): Promise<boolean> {
+    if (this.owner !== 'IDLE' || this.teardownInFlight) return false;
+    await this.disconnectAndRelease();
+    return !this.teardownInFlight && this.owner === 'IDLE' && this.activeConnection === null;
+  }
+
+  /**
    * Rebuilds only the BLE transport for the workflow that already owns the lease.
    * This is deliberately bounded and does not issue ECU/OBD commands. The caller
    * must renegotiate the ELM/vehicle path after this returns.
