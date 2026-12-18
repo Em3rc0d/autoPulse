@@ -191,6 +191,42 @@ describe('Active BLE lease — adversarial native race regression', () => {
     expect(lease.getConnection('new')).not.toBeNull();
   });
 
+  it('reuses an IDLE retained connection only while the native BLE link is physically connected', async () => {
+    const retained = connection('retained-alive', { isConnected: jest.fn(async () => true) });
+    lease.retainConnection(retained as any, 'IDLE');
+
+    await expect(lease.getReusableIdleConnection()).resolves.toBe(retained);
+    expect(lease.getActiveConnection()).toBe(retained);
+  });
+
+  it('invalidates a stale IDLE handle instead of handing it to Check', async () => {
+    const retained = connection('retained-stale', { isConnected: jest.fn(async () => false) });
+    lease.retainConnection(retained as any, 'IDLE');
+
+    await expect(lease.getReusableIdleConnection()).resolves.toBeNull();
+    expect(lease.getActiveConnection()).toBeNull();
+    expect(lease.getOwner()).toBe('IDLE');
+  });
+
+  it('clears the previous IDLE native link before an explicit fresh scan', async () => {
+    const retained = connection('fresh-boundary', { isConnected: jest.fn(async () => true) });
+    lease.retainConnection(retained as any, 'IDLE');
+
+    await expect(lease.prepareForFreshConnection()).resolves.toBe(true);
+    expect(retained.device.cancelConnection).toHaveBeenCalledTimes(1);
+    expect(lease.getActiveConnection()).toBeNull();
+  });
+
+  it('does not let a fresh scan steal an active LIVE lease', async () => {
+    const retained = connection('active-live', { isConnected: jest.fn(async () => true) });
+    lease.retainConnection(retained as any, 'LIVE');
+
+    await expect(lease.prepareForFreshConnection()).resolves.toBe(false);
+    expect(retained.device.cancelConnection).not.toHaveBeenCalled();
+    expect(lease.getOwner()).toBe('LIVE');
+    expect(lease.getActiveConnection()).toBe(retained);
+  });
+
   it('isolates exceptions thrown by BLE connection observers', () => {
     const bad = jest.fn(() => { throw new Error('React component unmounted'); });
     const good = jest.fn();
